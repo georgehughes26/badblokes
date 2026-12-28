@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { DEFAULT_RULES_CONFIG } from "@/lib/rules";
 
 export interface StandingRow {
   userId: string;
@@ -18,8 +19,19 @@ export interface StandingRow {
  * seeded at zero, so the table is never empty. Sort order matches the spec:
  * points desc, then fewest fines, then most wins, then name (so an all-zero
  * table reads alphabetically instead of in arbitrary insertion order).
+ *
+ * `excludeJokerBonus` — GOTM standings (see getGotmBatches) don't count the
+ * joker's 2x win bonus, so a joker call can't swing who wins the pot; the
+ * season League Table still counts it in full. A joker loss (0pts) and the
+ * multi-breach penalty (which never doubles anyway) are unaffected — this
+ * only ever downgrades a joker win from pointsJokerWin to the normal
+ * pointsWin.
  */
-export async function computeStandings(seasonId: string, gameweekIds?: string[]): Promise<StandingRow[]> {
+export async function computeStandings(
+  seasonId: string,
+  gameweekIds?: string[],
+  options?: { excludeJokerBonus?: boolean },
+): Promise<StandingRow[]> {
   const gameweekFilter = gameweekIds
     ? { id: { in: gameweekIds } }
     : { seasonId, status: "SETTLED" as const };
@@ -74,7 +86,11 @@ export async function computeStandings(seasonId: string, gameweekIds?: string[])
     row.played += 1;
     if (result.breachNoPick || result.breachTeamLost) row.lost += 1;
     else row.won += 1;
-    row.points += result.points;
+    const points =
+      options?.excludeJokerBonus && result.jokerPlayed && result.points === DEFAULT_RULES_CONFIG.pointsJokerWin
+        ? DEFAULT_RULES_CONFIG.pointsWin
+        : result.points;
+    row.points += points;
     row.fines += result.fineAmount;
     rows.set(result.userId, row);
   }
@@ -165,7 +181,7 @@ export async function getGotmBatches(seasonId: string): Promise<{ current: GotmB
 
   for (const batch of [...batchesByNumber.values()].sort((a, b) => a.batchNumber - b.batchNumber)) {
     const complete = batch.totalCount === GOTM_BATCH_SIZE && batch.gameweekIds.length === GOTM_BATCH_SIZE;
-    const rows = await computeStandings(seasonId, batch.gameweekIds);
+    const rows = await computeStandings(seasonId, batch.gameweekIds, { excludeJokerBonus: true });
     const resolved: GotmBatch = { ...batch, complete, rows };
     if (complete) completed.push(resolved);
     // The first batch that isn't done yet is the live one — batches fill
@@ -182,7 +198,7 @@ export async function getGotmBatches(seasonId: string): Promise<{ current: GotmB
       weekNumbers: [],
       gameweekIds: [],
       complete: false,
-      rows: await computeStandings(seasonId, []),
+      rows: await computeStandings(seasonId, [], { excludeJokerBonus: true }),
     };
   }
 
